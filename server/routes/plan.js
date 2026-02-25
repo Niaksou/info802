@@ -3,11 +3,13 @@ const fetch = require("node-fetch");
 const { haversineKm } = require("../utils/geo");
 
 const router = express.Router();
+
 const MARGE_KM_DEFAUT = 30;
+const MIN_DIST_ENTRE_BORNES_KM = 30; // Fusionne les bornes trop proches
 
 /**
  * Cherche la borne IRVE la plus proche via un filtre bounding box.
- * Utilise consolidated_latitude/longitude (coordonneesxy non indexé).
+ * Utilise consolidated_latitude/longitude (coordonneesxy non indexé géo).
  *
  * @param {number} lat - Latitude
  * @param {number} lon - Longitude
@@ -16,14 +18,12 @@ const MARGE_KM_DEFAUT = 30;
 async function findBestBorne(lat, lon) {
   const delta = 0.45; // ≈ 50km
   const where = `consolidated_latitude>${lat - delta} AND consolidated_latitude<${lat + delta} AND consolidated_longitude>${lon - delta} AND consolidated_longitude<${lon + delta}`;
-
   const params = new URLSearchParams({ limit: "1", where });
 
   try {
     const resp = await fetch(
       `https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/bornes-irve/records?${params}`,
     );
-
     if (!resp.ok) return null;
 
     const data = await resp.json();
@@ -44,9 +44,41 @@ async function findBestBorne(lat, lon) {
 }
 
 /**
+ * Calcule un segment de route ORS entre deux points GPS.
+ *
+ * @param {number} fromLat - Latitude départ segment
+ * @param {number} fromLon - Longitude départ segment
+ * @param {number} toLat   - Latitude arrivée segment
+ * @param {number} toLon   - Longitude arrivée segment
+ * @returns {object} GeoJSON feature du segment
+ */
+async function getSegment(fromLat, fromLon, toLat, toLon) {
+  const resp = await fetch(
+    "https://api.openrouteservice.org/v2/directions/driving-car/geojson",
+    {
+      method: "POST",
+      headers: {
+        Authorization: process.env.ORS_API_KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        coordinates: [
+          [fromLon, fromLat],
+          [toLon, toLat],
+        ],
+      }),
+    },
+  );
+  if (!resp.ok) throw new Error(`Erreur ORS segment: ${resp.status}`);
+  const data = await resp.json();
+  return data.features[0];
+}
+
+/**
  * GET /api/plan
- * Calcule le plan de trajet : route ORS + arrêts de recharge + bornes IRVE.
- * L'algo échantillonne la route tous les ~5km pour limiter les appels API.
+ * Calcule un plan de trajet multi-segments passant par les bornes de recharge.
+ * Les bornes trop proches les unes des autres sont fusionnées pour éviter
+ * les détours inutiles (notamment avec une faible autonomie).
  *
  * @query {number} startLat  - Latitude départ
  * @query {number} startLon  - Longitude départ
@@ -66,39 +98,21 @@ router.get("/", async (req, res) => {
 
   const autonomieKm = parseFloat(autonomie);
   const margeKm = marge ? parseFloat(marge) : MARGE_KM_DEFAUT;
-  const seuil = autonomieKm - margeKm;
-
-  // Sécurité : si autonomie trop faible, on force une marge minimale
-  const seuilEffectif = Math.max(seuil, autonomieKm * 0.6);
+  const seuilEffectif = Math.max(autonomieKm - margeKm, autonomieKm * 0.6);
+  const STEP_KM = 5;
 
   try {
-    // 1. Récupération de l'itinéraire ORS
-    const orsResp = await fetch(
-      "https://api.openrouteservice.org/v2/directions/driving-car/geojson",
-      {
-        method: "POST",
-        headers: {
-          Authorization: process.env.ORS_API_KEY,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          coordinates: [
-            [parseFloat(startLon), parseFloat(startLat)],
-            [parseFloat(endLon), parseFloat(endLat)],
-          ],
-        }),
-      },
+    // 1. Route initiale directe pour détecter les positions d'arrêt
+    const routeInitiale = await getSegment(
+      parseFloat(startLat),
+      parseFloat(startLon),
+      parseFloat(endLat),
+      parseFloat(endLon),
     );
 
-    if (!orsResp.ok) {
-      return res.status(502).json({ error: `Erreur ORS: ${orsResp.status}` });
-    }
+    const coords = routeInitiale.geometry.coordinates;
 
-    const routeGeoJson = await orsResp.json();
-    const coords = routeGeoJson.features[0].geometry.coordinates;
-
-    // 2. Échantillonnage de la route tous les ~5km pour réduire les points
-    const STEP_KM = 5;
+    // 2. Échantillonnage de la route tous les ~5km
     const sampled = [coords[0]];
     let distBuffer = 0;
 
@@ -106,7 +120,6 @@ router.get("/", async (req, res) => {
       const [lon1, lat1] = coords[i - 1];
       const [lon2, lat2] = coords[i];
       distBuffer += haversineKm(lat1, lon1, lat2, lon2);
-
       if (distBuffer >= STEP_KM) {
         sampled.push(coords[i]);
         distBuffer = 0;
@@ -114,20 +127,15 @@ router.get("/", async (req, res) => {
     }
     sampled.push(coords[coords.length - 1]);
 
-    // 3. Parcours des points échantillonnés pour placer les arrêts
+    // 3. Détection des positions d'arrêt sur la route échantillonnée
     let distDepuisCharge = 0;
     let distCumulee = 0;
-    const stops = [];
-    const bornePromises = [];
-
-    // Collecte des positions d'arrêt (synchrone, rapide)
     const stopPositions = [];
 
     for (let i = 1; i < sampled.length; i++) {
       const [lon1, lat1] = sampled[i - 1];
       const [lon2, lat2] = sampled[i];
       const d = haversineKm(lat1, lon1, lat2, lon2);
-
       distCumulee += d;
       distDepuisCharge += d;
 
@@ -141,16 +149,84 @@ router.get("/", async (req, res) => {
       }
     }
 
-    // 4. Recherche des bornes en parallèle (toutes en même temps)
+    // 4. Recherche des bornes en parallèle pour toutes les positions d'arrêt
     const bornes = await Promise.all(
       stopPositions.map((s) => findBestBorne(s.lat, s.lon)),
     );
 
-    bornes.forEach((borne, idx) => {
-      stops.push({ stop: stopPositions[idx], borne });
-    });
+    const stops = bornes.map((borne, idx) => ({
+      stop: stopPositions[idx],
+      borne,
+    }));
 
-    res.json({ route: routeGeoJson, stops });
+    // 5. Construction des waypoints en dédupliquant les bornes trop proches
+    // Évite les détours inutiles quand l'autonomie est très faible
+    const waypoints = [
+      { lat: parseFloat(startLat), lon: parseFloat(startLon) },
+    ];
+
+    let derniereBorne = null;
+
+    for (const s of stops) {
+      const { borne } = s;
+      if (!borne?.lat || !borne?.lon) continue;
+
+      if (!derniereBorne) {
+        waypoints.push({ lat: borne.lat, lon: borne.lon });
+        derniereBorne = borne;
+        continue;
+      }
+
+      const dist = haversineKm(
+        derniereBorne.lat,
+        derniereBorne.lon,
+        borne.lat,
+        borne.lon,
+      );
+
+      if (dist >= MIN_DIST_ENTRE_BORNES_KM) {
+        waypoints.push({ lat: borne.lat, lon: borne.lon });
+        derniereBorne = borne;
+      }
+    }
+
+    waypoints.push({ lat: parseFloat(endLat), lon: parseFloat(endLon) });
+
+    // 6. Calcul des segments ORS en séquence (départ → borne1 → borne2 → arrivée)
+    const segments = [];
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const seg = await getSegment(
+        waypoints[i].lat,
+        waypoints[i].lon,
+        waypoints[i + 1].lat,
+        waypoints[i + 1].lon,
+      );
+      segments.push(seg);
+    }
+
+    // 7. Assemblage des segments en une seule polyligne GeoJSON
+    const allCoords = segments.flatMap((seg) => seg.geometry.coordinates);
+    const distanceTotale = segments.reduce(
+      (sum, seg) => sum + seg.properties.segments[0].distance / 1000,
+      0,
+    );
+
+    const routeAssemblee = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "LineString", coordinates: allCoords },
+          properties: { distanceTotale: parseFloat(distanceTotale.toFixed(1)) },
+        },
+      ],
+    };
+
+    res.json({
+      route: routeAssemblee,
+      stops,
+      distanceTotale: parseFloat(distanceTotale.toFixed(1)),
+    });
   } catch (err) {
     console.error("[plan]", err);
     res.status(500).json({ error: err.message });

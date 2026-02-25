@@ -115,7 +115,7 @@ async function geocodeCity(city) {
   return res.json();
 }
 
-// ---------- Appel SOAP direct depuis le navigateur ----------
+// ---------- Appel SOAP ----------
 
 /**
  * Appelle le service SOAP CalculerTempsTrajet via une requête XML brute.
@@ -123,7 +123,7 @@ async function geocodeCity(city) {
  * @param {number} distance        - Distance totale en km
  * @param {number} autonomie       - Autonomie du véhicule en km
  * @param {number} tempsChargement - Durée d'un arrêt de charge en heures
- * @param {number|null} batterie   - Capacité batterie en kWh (pour calcul coût)
+ * @param {number|null} batterie   - Capacité batterie en kWh
  * @returns {Promise<{ tempsTotal, nombreArrets, tempsConduite, tempsCharge, coutTotal }>}
  */
 async function callSOAP(distance, autonomie, tempsChargement, batterie) {
@@ -169,14 +169,14 @@ async function callSOAP(distance, autonomie, tempsChargement, batterie) {
 // ---------- Appel plan complet ----------
 
 /**
- * Récupère le plan de trajet complet (route ORS + arrêts + bornes IRVE).
+ * Récupère le plan de trajet multi-segments passant par les bornes IRVE.
  *
  * @param {number} startLat  - Latitude départ
  * @param {number} startLon  - Longitude départ
  * @param {number} endLat    - Latitude arrivée
  * @param {number} endLon    - Longitude arrivée
  * @param {number} autonomie - Autonomie en km
- * @returns {Promise<{ route, stops }>}
+ * @returns {Promise<{ route, stops, distanceTotale }>}
  */
 async function callPlan(startLat, startLon, endLat, endLon, autonomie) {
   const params = new URLSearchParams({
@@ -212,19 +212,27 @@ function setStatus(msg, type = "") {
 }
 
 /**
+ * Convertit un temps en heures décimales vers le format "XhMM".
+ *
+ * @param {number} heuresDecimales - Ex: 3.10
+ * @returns {string} Ex: "3h06"
+ */
+function formatTemps(heuresDecimales) {
+  const h = Math.floor(heuresDecimales);
+  const min = Math.round((heuresDecimales - h) * 60);
+  return `${h}h${min.toString().padStart(2, "0")}`;
+}
+
+/**
  * Met à jour le panneau résultats avec les infos du véhicule et du trajet.
  *
  * @param {object} calc       - Résultat du calcul SOAP
- * @param {number} distanceKm - Distance totale en km
+ * @param {number} distanceKm - Distance totale réelle en km
  */
 function updateResultCard(calc, distanceKm) {
   const select = document.getElementById("vehicleSelect");
   const index = select.value;
   const vehicle = index !== "" ? vehiclesData[parseInt(index)] : null;
-
-  const heures = Math.floor(calc.tempsTotal);
-  const minutes = Math.round((calc.tempsTotal - heures) * 60);
-  const tempsFormate = `${heures}h${minutes.toString().padStart(2, "0")}`;
 
   document.getElementById("resultCard").innerHTML = `
     ${
@@ -247,15 +255,15 @@ function updateResultCard(calc, distanceKm) {
     </div>
     <div class="result-row">
       <span class="label">Temps total</span>
-      <span class="value">${tempsFormate}</span>
+      <span class="value">${formatTemps(calc.tempsTotal)}</span>
     </div>
     <div class="result-row">
       <span class="label">Conduite</span>
-      <span class="value">${calc.tempsConduite.toFixed(2)} h</span>
+      <span class="value">${formatTemps(calc.tempsConduite)}</span>
     </div>
     <div class="result-row">
       <span class="label">Charge</span>
-      <span class="value">${calc.tempsCharge.toFixed(2)} h</span>
+      <span class="value">${formatTemps(calc.tempsCharge)}</span>
     </div>
     <hr class="result-divider">
     <div class="result-row">
@@ -277,7 +285,7 @@ function updateResultCard(calc, distanceKm) {
 
 /**
  * Orchestre l'ensemble du calcul de trajet :
- * géocodage → SOAP → plan (ORS + bornes) → affichage carte.
+ * géocodage → plan multi-segments (ORS + bornes) → SOAP → affichage carte.
  */
 async function handleGo() {
   const startCity = document.getElementById("startInput").value.trim();
@@ -305,18 +313,7 @@ async function handleGo() {
       geocodeCity(endCity),
     ]);
 
-    // 2. Calcul SOAP (temps + arrêts + coût)
-    setStatus("Calcul SOAP du temps de trajet...", "loading");
-    const distanceKm = haversineKm(
-      geoStart.lat,
-      geoStart.lon,
-      geoEnd.lat,
-      geoEnd.lon,
-    );
-    const batterie = vehicle ? vehicle.batterie : null;
-    const calc = await callSOAP(distanceKm, autonomie, charge, batterie);
-
-    // 3. Plan complet (route ORS + bornes IRVE en parallèle)
+    // 2. Plan complet : route multi-segments passant par les bornes
     setStatus("Calcul de l'itinéraire et recherche des bornes...", "loading");
     const plan = await callPlan(
       geoStart.lat,
@@ -326,7 +323,17 @@ async function handleGo() {
       autonomie,
     );
 
-    // 4. Affichage de la route
+    // Distance réelle issue des segments ORS (inclut les détours vers les bornes)
+    const distanceReelle =
+      plan.distanceTotale ||
+      haversineKm(geoStart.lat, geoStart.lon, geoEnd.lat, geoEnd.lon);
+
+    // 3. Calcul SOAP avec la distance réelle
+    setStatus("Calcul SOAP du temps de trajet...", "loading");
+    const batterie = vehicle ? vehicle.batterie : null;
+    const calc = await callSOAP(distanceReelle, autonomie, charge, batterie);
+
+    // 4. Affichage de la route assemblée
     const coords = plan.route.features[0].geometry.coordinates;
     const latLngs = coords.map(([lon, lat]) => [lat, lon]);
     const polyline = L.polyline(latLngs, { color: "#38bdf8", weight: 5 }).addTo(
@@ -346,7 +353,7 @@ async function handleGo() {
     plan.stops.forEach((s, i) => {
       const { stop, borne } = s;
 
-      // Marqueur orange sur le point d'arrêt de la route
+      // Marqueur orange sur le point d'arrêt estimé sur la route
       L.circleMarker([stop.lat, stop.lon], {
         radius: 8,
         color: "#fbbf24",
@@ -367,13 +374,17 @@ async function handleGo() {
       // Marqueur vert sur la position exacte de la borne
       if (borne?.lat && borne?.lon) {
         L.circleMarker([borne.lat, borne.lon], {
-          radius: 7,
+          radius: 9,
           color: "#4ade80",
           fillColor: "#4ade80",
           fillOpacity: 1,
+          weight: 2,
         })
           .bindPopup(
-            `<b>🔌 ${borne.nom || "Borne"}</b><br>${borne.adresse || ""}`,
+            `<b>🔌 Borne ${i + 1}</b><br>
+             ${borne.nom || "Borne"}<br>
+             ${borne.adresse || ""}<br>
+             <i>La route passe par cette borne</i>`,
           )
           .addTo(markersLayer);
       }
@@ -385,9 +396,9 @@ async function handleGo() {
     });
 
     // 8. Résultats sidebar
-    updateResultCard(calc, distanceKm);
+    updateResultCard(calc, distanceReelle);
     setStatus(
-      `Trajet calculé — ${distanceKm.toFixed(0)} km — ${calc.nombreArrets} arrêt(s) de charge`,
+      `Trajet calculé — ${distanceReelle.toFixed(0)} km — ${calc.nombreArrets} arrêt(s) de charge`,
       "success",
     );
   } catch (err) {
@@ -398,7 +409,7 @@ async function handleGo() {
   }
 }
 
-// ---------- Haversine (côté client) ----------
+// ---------- Haversine (côté client, fallback) ----------
 
 /**
  * Calcule la distance en km entre deux points GPS via la formule de Haversine.
