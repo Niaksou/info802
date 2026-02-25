@@ -3,20 +3,18 @@ const fetch = require("node-fetch");
 const { haversineKm } = require("../utils/geo");
 
 const router = express.Router();
-
-const VITESSE_MOYENNE_KMH = 110;
 const MARGE_KM_DEFAUT = 30;
 
 /**
- * Recherche la borne de recharge la plus proche d'un point GPS.
- * Tente avec des rayons croissants si aucune borne n'est trouvée.
+ * Cherche une borne IRVE en testant plusieurs points autour d'une position,
+ * avec des rayons croissants jusqu'à 50km.
  *
- * @param {number} lat - Latitude du point
- * @param {number} lon - Longitude du point
- * @returns {object|null} La borne trouvée ou null
+ * @param {number} lat - Latitude du point de recherche
+ * @param {number} lon - Longitude du point de recherche
+ * @returns {object|null} La meilleure borne trouvée ou null
  */
 async function findBestBorne(lat, lon) {
-  const rayons = [5000, 10000, 20000];
+  const rayons = [3000, 8000, 15000, 30000, 50000];
 
   for (const rayon of rayons) {
     const params = new URLSearchParams({
@@ -35,12 +33,20 @@ async function findBestBorne(lat, lon) {
       if (!data.records?.length) continue;
 
       const rec = data.records[0];
+      const borneLat = rec.fields.geo_point_borne?.[0];
+      const borneLon = rec.fields.geo_point_borne?.[1];
+
+      if (!borneLat || !borneLon) continue;
+
+      console.log(
+        `[plan] Borne trouvée rayon=${rayon}m : ${rec.fields.nom_amenageur}`,
+      );
       return {
         id: rec.recordid,
         nom: rec.fields.nom_amenageur || rec.fields.n_station,
         adresse: rec.fields.adresse_station,
-        lat: rec.fields.geo_point_borne?.[0],
-        lon: rec.fields.geo_point_borne?.[1],
+        lat: borneLat,
+        lon: borneLon,
       };
     } catch (err) {
       console.error("[findBestBorne]", err);
@@ -51,7 +57,8 @@ async function findBestBorne(lat, lon) {
 
 /**
  * GET /api/plan
- * Calcule le plan de trajet complet : route, arrêts de recharge et bornes associées.
+ * Calcule le plan de trajet complet : route ORS, points d'arrêt de recharge
+ * avec bornes IRVE garanties (recherche élargie si nécessaire).
  *
  * @query {number} startLat  - Latitude départ
  * @query {number} startLon  - Longitude départ
@@ -64,11 +71,9 @@ router.get("/", async (req, res) => {
   const { startLat, startLon, endLat, endLon, autonomie, marge } = req.query;
 
   if (!startLat || !startLon || !endLat || !endLon || !autonomie) {
-    return res
-      .status(400)
-      .json({
-        error: "startLat, startLon, endLat, endLon, autonomie obligatoires",
-      });
+    return res.status(400).json({
+      error: "startLat, startLon, endLat, endLon, autonomie obligatoires",
+    });
   }
 
   const autonomieKm = parseFloat(autonomie);
@@ -99,9 +104,9 @@ router.get("/", async (req, res) => {
     }
 
     const routeGeoJson = await orsResp.json();
-    const coords = routeGeoJson.features[0].geometry.coordinates; // [lon, lat]
+    const coords = routeGeoJson.features[0].geometry.coordinates;
 
-    // 2. Parcours de la route pour placer les arrêts de recharge
+    // 2. Parcours de la route pour placer les arrêts
     let distDepuisCharge = 0;
     let distCumulee = 0;
     const stops = [];
@@ -114,20 +119,44 @@ router.get("/", async (req, res) => {
       distCumulee += d;
       distDepuisCharge += d;
 
-      // On cherche une borne quand on approche de la limite d'autonomie
-      if (distDepuisCharge >= seuil && distDepuisCharge <= autonomieKm + 5) {
-        const borne = await findBestBorne(lat2, lon2);
+      // Fenêtre de recherche : entre seuil et autonomie max
+      if (distDepuisCharge >= seuil) {
+        // On glisse vers l'avant sur la route pour trouver une borne
+        // en testant jusqu'à 10 points consécutifs
+        let borne = null;
+        let stopLat = lat2;
+        let stopLon = lon2;
+        let stopDist = distCumulee;
+
+        for (let j = i; j < Math.min(i + 10, coords.length) && !borne; j++) {
+          const [tLon, tLat] = coords[j];
+          borne = await findBestBorne(tLat, tLon);
+
+          if (borne) {
+            stopLat = tLat;
+            stopLon = tLon;
+            stopDist = distCumulee + haversineKm(lat2, lon2, tLat, tLon);
+          }
+        }
 
         stops.push({
           stop: {
-            lat: lat2,
-            lon: lon2,
-            distanceDepuisDepart: parseFloat(distCumulee.toFixed(1)),
+            lat: stopLat,
+            lon: stopLon,
+            distanceDepuisDepart: parseFloat(stopDist.toFixed(1)),
           },
           borne,
         });
 
+        // On repart depuis ce point
         distDepuisCharge = 0;
+
+        // Avancer l'index jusqu'au point d'arrêt retenu
+        i = coords.findIndex(
+          ([ln, lt]) =>
+            Math.abs(lt - stopLat) < 0.001 && Math.abs(ln - stopLon) < 0.001,
+        );
+        if (i === -1) i = coords.length;
       }
     }
 

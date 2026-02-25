@@ -6,6 +6,7 @@
 let map;
 let routeLayer;
 let markersLayer;
+let vehiclesData = []; // Stockage global des véhicules GraphQL
 
 // ---------- Initialisation ----------
 
@@ -30,7 +31,6 @@ function initMap() {
     .getElementById("vehicleSelect")
     .addEventListener("change", handleVehicleChange);
 
-  // Chargement de la liste des véhicules GraphQL au démarrage
   loadVehicles();
 }
 
@@ -47,14 +47,12 @@ async function loadVehicles() {
     const res = await fetch("/api/vehicles?limit=50");
     if (!res.ok) throw new Error("Erreur chargement véhicules");
 
-    const vehicles = await res.json();
-
+    vehiclesData = await res.json();
     select.innerHTML = `<option value="">— Choisir un véhicule —</option>`;
 
-    vehicles.forEach((v) => {
+    vehiclesData.forEach((v, index) => {
       const option = document.createElement("option");
-      option.value = v.autonomie;
-      option.dataset.modele = `${v.marque} ${v.modele}`;
+      option.value = index;
       option.textContent = `${v.marque} ${v.modele} — ${v.autonomie} km`;
       select.appendChild(option);
     });
@@ -68,14 +66,26 @@ async function loadVehicles() {
 }
 
 /**
- * Met à jour le champ autonomie quand l'utilisateur sélectionne un véhicule.
+ * Met à jour l'autonomie et l'image quand l'utilisateur sélectionne un véhicule.
  */
 function handleVehicleChange() {
   const select = document.getElementById("vehicleSelect");
-  const autonomie = select.value;
+  const index = select.value;
+  const img = document.getElementById("vehicleImage");
 
-  if (autonomie) {
-    document.getElementById("autonomieInput").value = autonomie;
+  if (index === "") {
+    img.style.display = "none";
+    return;
+  }
+
+  const vehicle = vehiclesData[parseInt(index)];
+  document.getElementById("autonomieInput").value = vehicle.autonomie;
+
+  if (vehicle.image) {
+    img.src = vehicle.image;
+    img.style.display = "block";
+  } else {
+    img.style.display = "none";
   }
 }
 
@@ -106,10 +116,10 @@ async function geocodeCity(city) {
   return res.json();
 }
 
-// ---------- Appel SOAP (via fetch XML) ----------
+// ---------- Appel SOAP direct depuis le navigateur ----------
 
 /**
- * Appelle le service SOAP CalculerTempsTrajet directement depuis le navigateur.
+ * Appelle le service SOAP CalculerTempsTrajet via une requête XML brute.
  *
  * @param {number} distance        - Distance totale en km
  * @param {number} autonomie       - Autonomie du véhicule en km
@@ -138,11 +148,9 @@ async function callSOAP(distance, autonomie, tempsChargement) {
 
   if (!res.ok) throw new Error(`Erreur SOAP: ${res.status}`);
 
-  // Parse de la réponse XML
   const text = await res.text();
   const parser = new DOMParser();
   const xml = parser.parseFromString(text, "text/xml");
-
   const get = (tag) =>
     parseFloat(xml.getElementsByTagNameNS("*", tag)[0]?.textContent);
 
@@ -159,7 +167,7 @@ async function callSOAP(distance, autonomie, tempsChargement) {
 // ---------- Appel plan complet ----------
 
 /**
- * Récupère le plan de trajet complet (route + arrêts + bornes).
+ * Récupère le plan de trajet complet (route ORS + arrêts + bornes IRVE).
  *
  * @param {number} startLat  - Latitude départ
  * @param {number} startLon  - Longitude départ
@@ -192,8 +200,8 @@ function clearMap() {
 /**
  * Met à jour la status bar.
  *
- * @param {string} msg   - Message à afficher
- * @param {string} type  - "loading" | "success" | "error" | ""
+ * @param {string} msg  - Message à afficher
+ * @param {string} type - "loading" | "success" | "error" | ""
  */
 function setStatus(msg, type = "") {
   const bar = document.getElementById("statusBar");
@@ -202,29 +210,52 @@ function setStatus(msg, type = "") {
 }
 
 /**
- * Met à jour le panneau de résultats dans la sidebar.
+ * Met à jour le panneau résultats avec les infos du véhicule et du trajet.
  *
- * @param {object} calc        - Résultat du calcul SOAP
- * @param {number} distanceKm  - Distance totale en km
+ * @param {object} calc       - Résultat du calcul SOAP
+ * @param {number} distanceKm - Distance totale en km
  */
 function updateResultCard(calc, distanceKm) {
+  const select = document.getElementById("vehicleSelect");
+  const index = select.value;
+  const vehicle = index !== "" ? vehiclesData[parseInt(index)] : null;
+
+  const heures = Math.floor(calc.tempsTotal);
+  const minutes = Math.round((calc.tempsTotal - heures) * 60);
+  const tempsFormate = `${heures}h${minutes.toString().padStart(2, "0")}`;
+
   document.getElementById("resultCard").innerHTML = `
+    ${
+      vehicle
+        ? `
+    <div class="result-row">
+      <span class="label">Véhicule</span>
+      <span class="value small">${vehicle.marque} ${vehicle.modele}</span>
+    </div>
+    <div class="result-row">
+      <span class="label">Batterie</span>
+      <span class="value">${vehicle.batterie ?? "—"} kWh</span>
+    </div>
+    <hr class="result-divider">`
+        : ""
+    }
     <div class="result-row">
       <span class="label">Distance</span>
       <span class="value">${distanceKm.toFixed(0)} km</span>
     </div>
     <div class="result-row">
       <span class="label">Temps total</span>
-      <span class="value">${calc.tempsTotal.toFixed(2)} h</span>
+      <span class="value">${tempsFormate}</span>
     </div>
     <div class="result-row">
-      <span class="label">Temps conduite</span>
+      <span class="label">Conduite</span>
       <span class="value">${calc.tempsConduite.toFixed(2)} h</span>
     </div>
     <div class="result-row">
-      <span class="label">Temps de charge</span>
+      <span class="label">Charge</span>
       <span class="value">${calc.tempsCharge.toFixed(2)} h</span>
     </div>
+    <hr class="result-divider">
     <div class="result-row">
       <span class="label">Arrêts recharge</span>
       <span class="value green">${calc.nombreArrets} arrêt(s)</span>
@@ -272,7 +303,7 @@ async function handleGo() {
     const calc = await callSOAP(distanceKm, autonomie, charge);
 
     // 3. Plan complet (route ORS + bornes IRVE)
-    setStatus("Calcul de l'itinéraire et des bornes...", "loading");
+    setStatus("Calcul de l'itinéraire et recherche des bornes...", "loading");
     const plan = await callPlan(
       geoStart.lat,
       geoStart.lon,
@@ -290,17 +321,18 @@ async function handleGo() {
 
     // 5. Marqueurs départ / arrivée
     const mStart = L.marker([geoStart.lat, geoStart.lon])
-      .bindPopup(`<b>Départ</b><br>${geoStart.label}`)
+      .bindPopup(`<b>🟢 Départ</b><br>${geoStart.label}`)
       .addTo(markersLayer);
 
     const mEnd = L.marker([geoEnd.lat, geoEnd.lon])
-      .bindPopup(`<b>Arrivée</b><br>${geoEnd.label}`)
+      .bindPopup(`<b>🔴 Arrivée</b><br>${geoEnd.label}`)
       .addTo(markersLayer);
 
     // 6. Marqueurs arrêts de recharge + bornes
     plan.stops.forEach((s, i) => {
       const { stop, borne } = s;
 
+      // Point d'arrêt sur la route
       L.circleMarker([stop.lat, stop.lon], {
         radius: 8,
         color: "#fbbf24",
@@ -308,26 +340,32 @@ async function handleGo() {
         fillOpacity: 1,
       })
         .bindPopup(
-          `<b>Arrêt ${i + 1}</b><br>
+          `<b>⚡ Arrêt ${i + 1}</b><br>
            À ${stop.distanceDepuisDepart} km du départ<br>
-           ${borne ? `<b>Borne :</b> ${borne.nom || "N/A"}<br>${borne.adresse || ""}` : "<i>Aucune borne trouvée</i>"}`,
+           ${
+             borne
+               ? `<b>Borne :</b> ${borne.nom || "N/A"}<br>${borne.adresse || ""}`
+               : "<i>Aucune borne trouvée</i>"
+           }`,
         )
         .addTo(markersLayer);
 
-      // Marqueur bleu sur la borne exacte si disponible
+      // Marqueur vert sur la borne exacte
       if (borne?.lat && borne?.lon) {
         L.circleMarker([borne.lat, borne.lon], {
-          radius: 6,
+          radius: 7,
           color: "#4ade80",
           fillColor: "#4ade80",
           fillOpacity: 1,
         })
-          .bindPopup(`<b>${borne.nom || "Borne"}</b><br>${borne.adresse || ""}`)
+          .bindPopup(
+            `<b>🔌 ${borne.nom || "Borne"}</b><br>${borne.adresse || ""}`,
+          )
           .addTo(markersLayer);
       }
     });
 
-    // 7. Zoom sur le trajet
+    // 7. Zoom sur le trajet complet
     map.fitBounds(L.featureGroup([polyline, mStart, mEnd]).getBounds(), {
       padding: [60, 60],
     });
@@ -346,10 +384,10 @@ async function handleGo() {
   }
 }
 
-// ---------- Haversine (côté client, pour le calcul SOAP) ----------
+// ---------- Haversine (côté client) ----------
 
 /**
- * Calcule la distance en km entre deux points GPS (formule de Haversine).
+ * Calcule la distance en km entre deux points GPS via la formule de Haversine.
  *
  * @param {number} lat1 - Latitude point A
  * @param {number} lon1 - Longitude point A

@@ -66,6 +66,11 @@ router.get("/", async (req, res) => {
       battery {
         usable_kwh
       }
+      media {
+        image {
+          thumbnail_url
+        }
+      }
     }
   }
 `;
@@ -79,8 +84,9 @@ router.get("/", async (req, res) => {
       marque: v.naming.make,
       modele: v.naming.model,
       version: v.naming.version,
-      autonomie: v.range.chargetrip_range?.best ?? 0, // en km
-      batterie: v.battery?.usable_kwh ?? null, // en kWh
+      autonomie: v.range.chargetrip_range?.best ?? 0,
+      batterie: v.battery?.usable_kwh ?? null,
+      image: v.media?.image?.thumbnail_url ?? null, // ← nouveau
     }));
 
     res.json(vehicles);
