@@ -42,16 +42,6 @@ body {
   margin-bottom: 8px;
 }
 
-.sidebar-logo {
-  font-size: 28px;
-}
-
-.sidebar-title {
-  font-size: 20px;
-  font-weight: 700;
-  color: #38bdf8;
-}
-
 /* Image véhicule */
 .vehicle-image-wrapper {
   width: 100%;

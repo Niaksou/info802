@@ -5,11 +5,12 @@ const router = express.Router();
 
 /**
  * GET /api/bornes
- * Recherche les bornes de recharge IRVE à proximité de coordonnées GPS.
+ * Recherche les bornes IRVE à proximité via l'API Opendatasoft v2.
+ * Utilise un filtre bounding box sur consolidated_latitude/longitude.
  *
- * @query {number} lat   - Latitude du point de recherche
- * @query {number} lon   - Longitude du point de recherche
- * @query {number} rayon - Rayon de recherche en mètres (défaut: 10000)
+ * @query {number} lat   - Latitude
+ * @query {number} lon   - Longitude
+ * @query {number} rayon - Rayon en mètres (défaut: 10000)
  */
 router.get("/", async (req, res) => {
   const { lat, lon, rayon = 10000 } = req.query;
@@ -18,15 +19,17 @@ router.get("/", async (req, res) => {
     return res.status(400).json({ error: "lat et lon sont obligatoires" });
   }
 
-  const params = new URLSearchParams({
-    dataset: "bornes-irve",
-    rows: "5",
-    "geofilter.distance": `${lat},${lon},${rayon}`,
-  });
+  const delta = parseInt(rayon) / 111000; // 1 degré ≈ 111km
+  const latF = parseFloat(lat);
+  const lonF = parseFloat(lon);
+
+  const where = `consolidated_latitude>${latF - delta} AND consolidated_latitude<${latF + delta} AND consolidated_longitude>${lonF - delta} AND consolidated_longitude<${lonF + delta}`;
+
+  const params = new URLSearchParams({ limit: "5", where });
 
   try {
     const response = await fetch(
-      `https://odre.opendatasoft.com/api/records/1.0/search/?${params}`,
+      `https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/bornes-irve/records?${params}`,
     );
 
     if (!response.ok) {
@@ -36,14 +39,13 @@ router.get("/", async (req, res) => {
     }
 
     const data = await response.json();
-
-    const bornes = data.records.map((rec) => ({
-      id: rec.recordid,
-      nom: rec.fields.nom_amenageur || rec.fields.n_station,
-      adresse: rec.fields.adresse_station,
-      lat: rec.fields.geo_point_borne?.[0],
-      lon: rec.fields.geo_point_borne?.[1],
-      puissance: rec.fields.puissance_nominale,
+    const bornes = (data.results || []).map((rec) => ({
+      id: rec.id_pdc_itinerance,
+      nom: rec.nom_amenageur || rec.nom_station,
+      adresse: rec.adresse_station,
+      lat: rec.consolidated_latitude,
+      lon: rec.consolidated_longitude,
+      puissance: rec.puissance_nominale,
     }));
 
     res.json(bornes);

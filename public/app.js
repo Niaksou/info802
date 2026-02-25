@@ -1,5 +1,4 @@
 // ============================================================
-// VE Planner — app.js
 // Gère la carte Leaflet, les appels API et l'affichage des résultats
 // ============================================================
 
@@ -124,9 +123,10 @@ async function geocodeCity(city) {
  * @param {number} distance        - Distance totale en km
  * @param {number} autonomie       - Autonomie du véhicule en km
  * @param {number} tempsChargement - Durée d'un arrêt de charge en heures
- * @returns {Promise<{ tempsTotal, nombreArrets, tempsConduite, tempsCharge }>}
+ * @param {number|null} batterie   - Capacité batterie en kWh (pour calcul coût)
+ * @returns {Promise<{ tempsTotal, nombreArrets, tempsConduite, tempsCharge, coutTotal }>}
  */
-async function callSOAP(distance, autonomie, tempsChargement) {
+async function callSOAP(distance, autonomie, tempsChargement, batterie) {
   const envelope = `<?xml version="1.0" encoding="UTF-8"?>
 <soapenv:Envelope
   xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
@@ -136,6 +136,7 @@ async function callSOAP(distance, autonomie, tempsChargement) {
       <distance>${distance}</distance>
       <autonomie>${autonomie}</autonomie>
       <tempsChargement>${tempsChargement}</tempsChargement>
+      <batterie>${batterie || 0}</batterie>
     </tns:CalculerTempsTrajet>
   </soapenv:Body>
 </soapenv:Envelope>`;
@@ -161,6 +162,7 @@ async function callSOAP(distance, autonomie, tempsChargement) {
     ),
     tempsConduite: get("tempsConduite"),
     tempsCharge: get("tempsCharge"),
+    coutTotal: get("coutTotal"),
   };
 }
 
@@ -260,6 +262,14 @@ function updateResultCard(calc, distanceKm) {
       <span class="label">Arrêts recharge</span>
       <span class="value green">${calc.nombreArrets} arrêt(s)</span>
     </div>
+    <div class="result-row">
+      <span class="label">Coût recharge</span>
+      <span class="value">${
+        !isNaN(calc.coutTotal) && calc.coutTotal > 0
+          ? calc.coutTotal.toFixed(2) + " €"
+          : "—"
+      }</span>
+    </div>
   `;
 }
 
@@ -275,6 +285,9 @@ async function handleGo() {
   const autonomie = parseFloat(document.getElementById("autonomieInput").value);
   const charge = parseFloat(document.getElementById("chargeInput").value);
   const goBtn = document.getElementById("goBtn");
+  const select = document.getElementById("vehicleSelect");
+  const vehicle =
+    select.value !== "" ? vehiclesData[parseInt(select.value)] : null;
 
   if (!startCity || !endCity) {
     setStatus("Renseigne les deux villes", "error");
@@ -292,7 +305,7 @@ async function handleGo() {
       geocodeCity(endCity),
     ]);
 
-    // 2. Calcul SOAP (temps + arrêts)
+    // 2. Calcul SOAP (temps + arrêts + coût)
     setStatus("Calcul SOAP du temps de trajet...", "loading");
     const distanceKm = haversineKm(
       geoStart.lat,
@@ -300,9 +313,10 @@ async function handleGo() {
       geoEnd.lat,
       geoEnd.lon,
     );
-    const calc = await callSOAP(distanceKm, autonomie, charge);
+    const batterie = vehicle ? vehicle.batterie : null;
+    const calc = await callSOAP(distanceKm, autonomie, charge, batterie);
 
-    // 3. Plan complet (route ORS + bornes IRVE)
+    // 3. Plan complet (route ORS + bornes IRVE en parallèle)
     setStatus("Calcul de l'itinéraire et recherche des bornes...", "loading");
     const plan = await callPlan(
       geoStart.lat,
@@ -332,7 +346,7 @@ async function handleGo() {
     plan.stops.forEach((s, i) => {
       const { stop, borne } = s;
 
-      // Point d'arrêt sur la route
+      // Marqueur orange sur le point d'arrêt de la route
       L.circleMarker([stop.lat, stop.lon], {
         radius: 8,
         color: "#fbbf24",
@@ -350,7 +364,7 @@ async function handleGo() {
         )
         .addTo(markersLayer);
 
-      // Marqueur vert sur la borne exacte
+      // Marqueur vert sur la position exacte de la borne
       if (borne?.lat && borne?.lon) {
         L.circleMarker([borne.lat, borne.lon], {
           radius: 7,

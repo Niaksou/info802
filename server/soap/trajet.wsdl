@@ -10,6 +10,7 @@
     <part name="distance"        type="xsd:float"/>
     <part name="autonomie"       type="xsd:float"/>
     <part name="tempsChargement" type="xsd:float"/>
+    <part name="batterie"        type="xsd:float"/>
   </message>
 
   <message name="CalculTempsTrajetResponse">
@@ -17,6 +18,7 @@
     <part name="nombreArrets"  type="xsd:int"/>
     <part name="tempsConduite" type="xsd:float"/>
     <part name="tempsCharge"   type="xsd:float"/>
+    <part name="coutTotal"     type="xsd:float"/>
   </message>
 
   <portType name="CalculTrajetPortType">
