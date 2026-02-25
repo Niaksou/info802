@@ -1,22 +1,19 @@
 {
-  "name": "info802_palanca_clement",
+  "name": "info802-palanca-clement",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Planificateur de trajet véhicule électrique",
+  "main": "server/index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server/index.js",
+    "dev": "nodemon server/index.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
-    "dotenv": "^17.3.1",
-    "express": "^5.2.1",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
     "node-fetch": "^2.7.0",
-    "soap": "^1.7.1"
+    "soap": "^1.1.4"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.0"
   }
 }

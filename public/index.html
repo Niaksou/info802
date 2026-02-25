@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VE Planner — Planificateur de trajet électrique</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <!-- ===== SIDEBAR ===== -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-logo">⚡</span>
+        <span class="sidebar-title">VE Planner</span>
+      </div>
+
+      <!-- Sélecteur de véhicule (GraphQL) -->
+      <div class="section-label">Véhicule</div>
+      <div class="select-wrapper">
+        <select id="vehicleSelect">
+          <option value="">Chargement des véhicules...</option>
+        </select>
+      </div>
+
+      <!-- Paramètres manuels -->
+      <div class="section-label">Paramètres</div>
+      <div class="input-group">
+        <label>Autonomie (km)</label>
+        <input
+          id="autonomieInput"
+          type="number"
+          value="300"
+          min="50"
+          max="1000"
+        />
+      </div>
+      <div class="input-group">
+        <label>Temps de charge (h)</label>
+        <input
+          id="chargeInput"
+          type="number"
+          value="0.5"
+          min="0.1"
+          max="5"
+          step="0.1"
+        />
+      </div>
+
+      <!-- Résultats -->
+      <div class="section-label">Résultats</div>
+      <div class="result-card" id="resultCard">
+        <div class="result-placeholder">
+          Lance un trajet pour voir les résultats
+        </div>
+      </div>
+
+      <div class="sidebar-footer">INFO802 — Palanca Clément</div>
+    </aside>
+
+    <!-- ===== MAIN ===== -->
+    <main class="main">
+      <!-- Barre de recherche -->
+      <div class="search-bar">
+        <div class="search-inputs">
+          <div class="search-field">
+            <span class="search-icon">🟢</span>
+            <input
+              id="startInput"
+              type="text"
+              placeholder="Ville de départ"
+              value="Annecy"
+            />
+          </div>
+          <button class="swap-btn" id="swapBtn" title="Inverser">⇄</button>
+          <div class="search-field">
+            <span class="search-icon">🔴</span>
+            <input
+              id="endInput"
+              type="text"
+              placeholder="Ville d'arrivée"
+              value="Paris"
+            />
+          </div>
+        </div>
+        <button class="go-btn" id="goBtn">Calculer</button>
+      </div>
+
+      <!-- Carte -->
+      <div id="map"></div>
+
+      <!-- Status bar -->
+      <div class="status-bar" id="statusBar">Prêt</div>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

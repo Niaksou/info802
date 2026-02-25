@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions name="CalculTrajet"
+  targetNamespace="urn:calcultrajet"
+  xmlns="http://schemas.xmlsoap.org/wsdl/"
+  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+  xmlns:tns="urn:calcultrajet"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+
+  <message name="CalculTempsTrajetRequest">
+    <part name="distance"        type="xsd:float"/>
+    <part name="autonomie"       type="xsd:float"/>
+    <part name="tempsChargement" type="xsd:float"/>
+  </message>
+
+  <message name="CalculTempsTrajetResponse">
+    <part name="tempsTotal"    type="xsd:float"/>
+    <part name="nombreArrets"  type="xsd:int"/>
+    <part name="tempsConduite" type="xsd:float"/>
+    <part name="tempsCharge"   type="xsd:float"/>
+  </message>
+
+  <portType name="CalculTrajetPortType">
+    <operation name="CalculerTempsTrajet">
+      <input  message="tns:CalculTempsTrajetRequest"/>
+      <output message="tns:CalculTempsTrajetResponse"/>
+    </operation>
+  </portType>
+
+  <binding name="CalculTrajetBinding" type="tns:CalculTrajetPortType">
+    <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="CalculerTempsTrajet">
+      <soap:operation soapAction="CalculerTempsTrajet"/>
+      <input> <soap:body use="literal" namespace="urn:calcultrajet"/></input>
+      <output><soap:body use="literal" namespace="urn:calcultrajet"/></output>
+    </operation>
+  </binding>
+
+  <service name="CalculTrajetService">
+    <port name="CalculTrajetPort" binding="tns:CalculTrajetBinding">
+      <soap:address location="/calcultrajet"/>
+    </port>
+  </service>
+</definitions>
